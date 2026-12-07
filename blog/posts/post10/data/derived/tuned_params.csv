@@ -1,0 +1,5 @@
+model,best_params,cv_rmse
+LASSO,{'model__alpha': 0.0005623413251903491},0.36502745942497516
+random forest,"{'model__max_features': 0.2, 'model__min_samples_leaf': 1}",0.3626798707650097
+XGBoost,"{'max_depth': 4, 'learning_rate': 0.1, 'min_child_weight': 5.0, 'n_estimators': 109}",0.3520610655011824
+XGBoost with review count,"{'max_depth': 4, 'learning_rate': 0.1, 'min_child_weight': 5.0, 'n_estimators': 145}",0.3466595602702452

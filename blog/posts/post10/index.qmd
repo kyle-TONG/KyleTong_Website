@@ -1,0 +1,230 @@
+---
+title: "Pricing a Chicago Airbnb"
+subtitle: "Three machine-learning models against the rule of thumb every host uses: charge what similar listings nearby charge"
+author: "Kyle Tong"
+date: 2026-12-06
+categories:
+  - machine learning
+  - housing
+  - interpretability
+description: "Gradient boosting prices Chicago Airbnb listings well enough to cut the typical error from a third to a fifth, and SHAP values show it learned mostly size and location, plus one relationship that runs backwards."
+jupyter: anaconda3
+execute:
+  warning: false
+  message: false
+  echo: false
+---
+
+```{python}
+import warnings
+warnings.filterwarnings("ignore")
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+
+plt.rcParams.update({
+    "figure.dpi": 150, "font.size": 10,
+    "axes.spines.top": False, "axes.spines.right": False,
+    "axes.grid": True, "grid.color": "#e5e5e5", "axes.axisbelow": True,
+})
+BLUE, ORANGE, GREY = "#0072B2", "#D55E00", "#888888"
+
+D = "data/derived/"
+steps   = pd.read_csv(D + "sample_steps.csv")
+split   = pd.read_csv(D + "split_sizes.csv").iloc[0]
+metrics = pd.read_csv(D + "test_metrics.csv").set_index("model")
+boot    = pd.read_csv(D + "bootstrap_diffs.csv")
+robust  = pd.read_csv(D + "split_robustness.csv")
+tuning  = pd.read_csv(D + "xgboost_tuning.csv")
+preds   = pd.read_csv(D + "test_predictions.csv")
+groups  = pd.read_csv(D + "shap_group_importance.csv")
+dep     = pd.read_csv(D + "shap_dependence.csv")
+data    = pd.read_csv(D + "listings_model.csv")
+
+BENCH, REV = "benchmark: comparable median", "XGBoost with review count"
+m = lambda model, col: metrics.loc[model, col]
+pct = lambda x, d=0: f"{100 * x:.{d}f}%"
+rob = robust.groupby("model").median_ape.mean()
+wins = robust.loc[robust.groupby("split").rmse_log.idxmin(), "model"].value_counts()
+
+
+def ci(metric, comparison):
+    r = boot[(boot.metric == metric) & (boot.comparison == comparison)].iloc[0]
+    return r.lo, r.hi
+
+
+def effect(feature, lo, hi, model="main"):
+    """Average SHAP effect for listings with lo < value <= hi, as a percent change in price."""
+    g = dep[(dep.model == model) & (dep.feature == feature) & (dep.value > lo) & (dep.value <= hi)]
+    return 100 * (np.exp(g.shap.mean()) - 1)
+
+
+def higher(feature, lo, hi, model="main"):
+    e = effect(feature, lo, hi, model)
+    return f"{abs(e):.0f}% {'higher' if e > 0 else 'lower'}"
+```
+
+A host listing a Chicago apartment on Airbnb has to pick a nightly price. The usual advice
+is to look at similar listings nearby and charge what they charge.
+
+**The question: can machine learning price a Chicago listing better than that rule of thumb,
+and what does a good pricing model actually pay attention to?**
+
+@tbl-results and @fig-fit compare three models with the rule of thumb on unseen listings;
+@fig-groups and @fig-effects open up the best model and show why one tempting feature was
+left out.
+
+## Data and workflow
+
+Inside Airbnb's September 2026 snapshot of Chicago has `{python} f"{steps.listings.iloc[0]:,}"`
+listings. Keeping short-term rentals (minimum stay of 30 nights or less), prices between
+\$20 and \$2,000, and entire homes or private rooms leaves `{python} f"{len(data):,}"`, with
+a median price of \$`{python} f"{data.price.median():.0f}"`. Each price is a quote for a
+specific stay, so the features include whether that stay starts on a Friday or Saturday.
+
+The other features are what a host knows when setting a price: size, bathrooms, location,
+property type, amenities, minimum stay, rating, and the host's own record. Anything that
+is a *consequence* of the price is excluded: estimated revenue, occupancy, availability and
+the number of reviews, which counts past bookings. The model predicts the log price.
+
+About a third of listings, `{python} pct((data.host_listings >= 10).mean())`, belong to hosts
+who run ten or more, often near-identical units. A random split would put a host's twin apartments on both
+sides and flatter every model, so the test set is a fifth of *hosts*,
+`{python} f"{split.test_listings:,}"` listings, held out entirely.
+
+The benchmark is the rule of thumb: the median price of listings of the same room type in
+the same community area. The models are LASSO, a penalized linear regression; a random
+forest; and XGBoost, a gradient-boosted tree ensemble. Their hyperparameters (the LASSO
+penalty; the forest's features per split and leaf size; the boosting depth, learning rate,
+leaf weight and number of trees) were chosen by five-fold cross-validation within the
+training hosts, and missing values were filled using training data only. The test set was
+used once.
+
+## Results
+
+```{python}
+#| label: tbl-results
+#| tbl-cap: "Out-of-sample performance on the test hosts' listings. Percentage error is the absolute gap between the predicted and listed price, divided by the listed price."
+order = [BENCH, "LASSO", "random forest", "XGBoost"]
+tbl = pd.DataFrame({
+    "Median % error": [pct(m(k, "median_ape"), 1) for k in order],
+    "Within 20% of price": [pct(m(k, "within_20pct")) for k in order],
+    "Mean error ($)": [f"${m(k, 'mae_dollars'):.0f}" for k in order],
+    "R-squared (log price)": [f"{m(k, 'r2_log'):.2f}" for k in order],
+}, index=["Comparable-listing median", "LASSO", "Random forest", "XGBoost"])
+tbl.index.name = "Model"
+tbl
+```
+
+```{python}
+#| label: fig-fit
+#| fig-cap: "Predicted against listed nightly price for the test listings. Points on the diagonal are priced exactly; the dashed lines mark 20 percent above and below."
+fig, axes = plt.subplots(1, 2, figsize=(7.5, 3.6), sharex=True, sharey=True)
+for ax, col, title, colour in [(axes[0], BENCH, "comparable-listing median", GREY),
+                               (axes[1], "XGBoost", "XGBoost", BLUE)]:
+    ax.scatter(preds.price, preds[col], s=6, alpha=0.35, color=colour, linewidths=0)
+    lim = np.array([25, 2000])
+    ax.plot(lim, lim, color="black", lw=1)
+    ax.plot(lim, lim * 1.2, color="black", lw=0.7, ls="--")
+    ax.plot(lim, lim / 1.2, color="black", lw=0.7, ls="--")
+    ax.set_xscale("log"); ax.set_yscale("log")
+    ax.set_xlim(*lim); ax.set_ylim(*lim)
+    ticks = [50, 100, 200, 500, 1000]
+    ax.set_xticks(ticks, [f"${t}" for t in ticks]); ax.set_yticks(ticks, [f"${t}" for t in ticks])
+    ax.set_title(title, fontsize=10)
+    ax.set_xlabel("listed price")
+axes[0].set_ylabel("predicted price")
+plt.tight_layout(); plt.show()
+```
+
+Every model beats the rule of thumb by a wide margin. The comparable-listing median misses
+the typical price by `{python} pct(m(BENCH, "median_ape"), 1)`; LASSO cuts that to
+`{python} pct(m("LASSO", "median_ape"), 1)` and XGBoost to
+`{python} pct(m("XGBoost", "median_ape"), 1)`. Resampling the test hosts 2,000 times,
+XGBoost's advantage over LASSO is clear, while its edge over the random forest is within
+the noise. Repeating the whole split ten more ways settles the order: XGBoost has the lowest
+error in `{python} wins.get("XGBoost", 0)` of the 10 splits, with an average typical error of
+`{python} pct(rob["XGBoost"], 1)` against `{python} pct(rob["random forest"], 1)` for the
+forest and `{python} pct(rob["LASSO"], 1)` for LASSO.
+
+## What the model learned
+
+SHAP values split each XGBoost prediction into contributions from each feature. Adding a
+listing's contributions within groups of related features, then averaging their size:
+
+```{python}
+#| label: fig-groups
+#| fig-cap: "Average absolute SHAP value by feature group, test listings. Units are log price: 0.1 is roughly a 10 percent change."
+g = groups.sort_values("mean_abs_shap")
+fig, ax = plt.subplots(figsize=(6.5, 2.8))
+ax.barh(g.group, g.mean_abs_shap, color=BLUE)
+ax.set_xlabel("mean |SHAP value|, log price")
+ax.grid(axis="y", visible=False)
+plt.tight_layout(); plt.show()
+```
+
+```{python}
+#| label: fig-effects
+#| fig-cap: "SHAP value against the feature's value, shown as the implied percentage change in price. Each dot is a test listing; the line is a running average. The last panel comes from a diagnostic model that also sees the number of reviews."
+panels = [("main", "bedrooms", "bedrooms"), ("main", "km_to_loop", "km from the Loop"),
+          ("main", "rating", "review rating"),
+          ("with reviews", "n_reviews", "number of reviews (diagnostic model)")]
+fig, axes = plt.subplots(2, 2, figsize=(7.5, 5.2))
+for ax, (mod, f, label) in zip(axes.flat, panels):
+    g = dep[(dep.model == mod) & (dep.feature == f)].dropna().sort_values("value")
+    y = 100 * (np.exp(g.shap) - 1)
+    x = g.value + (np.random.default_rng(1).uniform(-0.15, 0.15, len(g)) if f == "bedrooms" else 0)
+    ax.scatter(x, y, s=5, alpha=0.3, color=ORANGE if mod != "main" else BLUE, linewidths=0)
+    ax.plot(g.value, y.rolling(80, center=True, min_periods=20).mean(), color="black", lw=1.6)
+    ax.axhline(0, color="black", lw=0.7)
+    if f == "n_reviews":
+        ax.set_xscale("symlog", linthresh=1)
+        ax.set_xlim(left=0)
+        ax.set_xticks([0, 1, 10, 100, 1000], ["0", "1", "10", "100", "1,000"])
+    if f == "rating":
+        ax.set_xlim(3.8, 5.02)
+    if f == "bedrooms":
+        ax.set_xlim(-0.5, 8.5)
+        ax.set_xticks(range(0, 9))
+    ax.set_xlabel(label); ax.set_ylabel("effect on price (%)")
+plt.tight_layout(); plt.show()
+```
+
+Size matters most: listings with three or more bedrooms are priced about
+`{python} higher("bedrooms", 2, 99)`, one-bedrooms `{python} higher("bedrooms", 0, 1)`.
+Location comes second once its four variables are counted together: within 2 km of the
+Loop, prices are `{python} higher("km_to_loop", 0, 2)`; beyond 12 km,
+`{python} higher("km_to_loop", 12, 99)`. A rating above 4.9 adds about
+`{python} f"{effect('rating', 4.9, 5.1):.0f}%"`, and a quote for a weekend stay
+`{python} f"{effect('weekend_quote', 0.5, 1):.0f}%"`.
+
+The last panel is why review count stays out. Added to the model, it improves the typical
+error by about one point, to `{python} pct(m(REV, "median_ape"), 1)`, but its effect runs
+backwards: listings with no reviews are priced `{python} higher("n_reviews", -1, 0, "with reviews")`,
+those with more than 100 reviews `{python} higher("n_reviews", 100, 1e9, "with reviews")`. Reviews
+do not lower prices; cheap listings get booked and so reviewed more, while new hosts start
+high. A tool built on that pattern would tell new hosts to charge more, the opposite of what
+gets a first booking. SHAP shows what a model learned, not what causes what.
+
+## Which model I would use
+
+XGBoost. Its lead over the random forest is small and not significant on one split, but
+it wins `{python} wins.get("XGBoost", 0)` of 10 splits, needs only `{python} int(tuning.n_estimators[0])` shallow
+trees, and its SHAP values give each host an explanation of their own price. LASSO is about
+two points less accurate but readable coefficient by coefficient, and would be my fallback.
+
+Neither should set a price alone. Even the best model is more than 20 percent off for half
+of listings: photos, decor and demand on particular dates are not in the data, and these
+are asking prices, not what guests paid.
+
+## What the four figures show together
+
+@tbl-results and @fig-fit show that a model using what a host already knows prices listings
+far better than copying the neighbours, and that most of the gain is available from a
+linear model. @fig-groups and @fig-effects show what the best model relies on, size first
+and location second, and why a feature that improves accuracy can still be the wrong one to
+use.
+
+Data: Inside Airbnb, Chicago, 19 September 2026 snapshot, CC BY 4.0. Scripts are in `py/`;
+details in `README.md`.

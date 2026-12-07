@@ -1,0 +1,7 @@
+group,mean_abs_shap
+size,0.31056762
+location,0.1373991
+rating and superhost,0.064628065
+room and property type,0.060056277
+host and booking terms,0.05873664
+amenities,0.042101778
