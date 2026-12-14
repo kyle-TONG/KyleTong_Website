@@ -1,0 +1,6 @@
+series,description,agency,url,first,last,accessed_at
+INDPRO,"Industrial production index, 2017=100, seasonally adjusted",Federal Reserve Board,https://fred.stlouisfed.org/graph/fredgraph.csv?id=INDPRO,1919-01-01,2026-10-01,2026-12-13 21:06:12 UTC
+UNRATE,"Civilian unemployment rate, percent, seasonally adjusted",BLS,https://fred.stlouisfed.org/graph/fredgraph.csv?id=UNRATE,1948-01-01,2026-11-01,2026-12-13 21:06:22 UTC
+CPIAUCSL,"CPI for all urban consumers, all items, seasonally adjusted",BLS,https://fred.stlouisfed.org/graph/fredgraph.csv?id=CPIAUCSL,1947-01-01,2026-11-01,2026-12-13 21:06:31 UTC
+PPICRM,"PPI, crude materials for further processing, seasonally adjusted",BLS,https://fred.stlouisfed.org/graph/fredgraph.csv?id=PPICRM,1947-04-01,2015-12-01,2026-12-13 21:06:39 UTC
+FEDFUNDS,"Effective federal funds rate, percent, monthly average",Federal Reserve Board,https://fred.stlouisfed.org/graph/fredgraph.csv?id=FEDFUNDS,1954-07-01,2026-11-01,2026-12-13 21:06:49 UTC

@@ -1,0 +1,217 @@
+---
+title: "Long and variable lags"
+subtitle: "A Bayesian structural VAR of what a surprise rate hike did to US output, unemployment and prices, 1965 to 2007"
+author: "Kyle Tong"
+date: 2026-12-13
+categories:
+  - macroeconomics
+  - Bayesian
+  - time series
+description: "Estimated with a hand-written Gibbs sampler, a one-point surprise rise in the federal funds rate lowers output by almost 1 percent and raises unemployment by about 0.2 points, with the largest effects two years later. Prices rise, which says more about the identifying assumption than about policy."
+jupyter: anaconda3
+execute:
+  warning: false
+  message: false
+  echo: false
+---
+
+```{python}
+import warnings
+warnings.filterwarnings("ignore")
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+from matplotlib.lines import Line2D
+from matplotlib.patches import Patch
+
+plt.rcParams.update({
+    "figure.dpi": 150, "font.size": 10,
+    "axes.spines.top": False, "axes.spines.right": False,
+    "axes.grid": True, "grid.color": "#e5e5e5", "axes.axisbelow": True,
+})
+BLUE, ORANGE = "#0072B2", "#D55E00"
+CHAIN_COLOURS = ["#0072B2", "#D55E00", "#009E73", "#E69F00"]
+
+D = "data/derived/"
+irf    = pd.read_csv(D + "irf_posterior.csv")
+traces = pd.read_csv(D + "traces.csv")
+diag   = pd.read_csv(D + "diagnostics.csv")
+timing = pd.read_csv(D + "peak_timing.csv")
+S      = pd.read_csv(D + "summary.csv", index_col="item")["value"]
+
+num = lambda k: float(S[k])
+BURN = int(num("burn_in"))
+DRAWS = int(num("chains")) * int(num("kept_per_chain"))
+
+
+def at(v, h, col="median"):
+    return irf[(irf.variable == v) & (irf.horizon == h)][col].iloc[0]
+
+
+def q(series, p):
+    return int(np.quantile(series, p))
+
+
+```
+
+The Federal Reserve raises interest rates to slow the economy, and Milton Friedman warned
+that policy acts with "long and variable lags".
+
+**The question: when the Fed raises its policy rate by surprise, how much do output,
+unemployment and prices change, and how long does it take?**
+
+I answer it with a Bayesian structural vector autoregression (SVAR) estimated by Markov
+chain Monte Carlo (MCMC). @fig-mcmc checks the sampler, @fig-irf shows the responses and
+@fig-timing shows when the largest effects arrive.
+
+## The model
+
+The VAR has five monthly US series from FRED: industrial production (output), the
+unemployment rate, consumer prices, crude commodity prices, which react early to
+inflation news, and the federal funds rate. Each is regressed on twelve lags of all five,
+`{python} f"{int(num('coefficients'))}"` coefficients estimated on
+`{python} f"{int(num('months'))}"` months from January 1965 to December 2007. It stops
+before the funds rate sat at zero from 2008 to 2015 and stopped measuring policy.
+
+## Why the shock needs an assumption
+
+The reduced-form VAR gives each variable a monthly forecast error $u_t$, with covariance
+$\Sigma$. These errors mix the structural shocks, $u_t = A\varepsilon_t$: a surprise in the
+funds rate is partly policy and partly the Fed reacting to that month's news. The data
+reveal only $\Sigma = AA'$, 15 numbers, while $A$ has 25, so 10 restrictions must come
+from economics.
+
+Mine is about timing. Output, unemployment and prices respond to policy only from the next
+month, while the Fed sees this month's data and can react at once. Ordering the funds rate
+last and taking the lower-triangular (Cholesky) factor of $\Sigma$ as $A$ imposes this. The
+policy shock is the part of the funds rate that past data and this month's other variables
+do not explain.
+
+## Prior, likelihood and posterior
+
+The likelihood is the probability of the data given the coefficients and $\Sigma$, with
+normal errors. The prior states beliefs before seeing the data. My Minnesota prior treats
+each series as a random walk unless the data say otherwise and pulls longer lags and other
+variables' lags harder toward zero, which keeps 305 coefficients from fitting noise;
+$\Sigma$ gets a weak inverse-Wishart prior. The posterior, the distribution of the
+parameters given the data, is proportional to likelihood times prior. The prior gives
+output a `{python} f"{100 * num('prob_ip_lower_24_prior'):.0f}"` percent chance of being
+lower two years after a rate hike; in the posterior, all `{python} f"{DRAWS:,}"` draws
+have it lower.
+
+## Sampling the posterior
+
+Because the two priors are independent, the joint posterior has no closed form, but each
+part does: given $\Sigma$ the coefficients are normal, and given the coefficients $\Sigma$
+is inverse-Wishart. A Gibbs sampler, the simplest MCMC method, draws from the two in turn,
+and after a burn-in the chain samples the joint posterior. Each draw yields a full set of
+impulse responses, so any credible interval is a percentile across draws. I ran four chains of 6,000 draws from starting
+covariances 100 times too small to 100 times too large, discarding the first
+`{python} f"{BURN:,}"` of each.
+
+```{python}
+#| label: fig-mcmc
+#| fig-cap: "Gibbs sampler draws of three responses two years after the shock, one colour per chain. Left: the first 20 draws from four different starting points. Right: the kept draws."
+rows = [("ip_24", "output (%)"), ("unrate_24", "unemployment (points)"), ("cpi_24", "prices (%)")]
+starts = ["0.01", "0.1", "10", "100"]
+fig, axes = plt.subplots(3, 2, figsize=(7.5, 6.2), gridspec_kw={"width_ratios": [1, 2.4]})
+for r, (col, label) in enumerate(rows):
+    for c in range(4):
+        t = traces[traces.chain == c + 1]
+        early, kept = t[t.iteration <= 20], t[t.iteration > BURN]
+        axes[r, 0].plot(early.iteration, early[col], color=CHAIN_COLOURS[c], lw=1.2,
+                        marker="o", ms=2.5)
+        axes[r, 1].plot(kept.iteration, kept[col], color=CHAIN_COLOURS[c], lw=0.3, alpha=0.55)
+    axes[r, 0].set_ylabel(label)
+    axes[r, 0].set_xticks([1, 5, 10, 15, 20])
+axes[0, 0].set_title("first 20 draws", fontsize=10)
+axes[0, 1].set_title(f"draws {BURN + 1:,} to {int(num('burn_in') + num('kept_per_chain')):,}",
+                     fontsize=10)
+axes[2, 0].set_xlabel("iteration"); axes[2, 1].set_xlabel("iteration")
+handles = [Line2D([], [], color=CHAIN_COLOURS[c], lw=2) for c in range(4)]
+fig.legend(handles, [f"start: OLS $\\Sigma$ x {s}" for s in starts], loc="lower center",
+           ncol=4, frameon=False, fontsize=8.5)
+plt.tight_layout(rect=(0, 0.05, 1, 1)); plt.show()
+```
+
+The chains forget their starting points within three draws. Over all
+`{python} f"{len(diag)}"` quantities tracked (every response at every horizon, and
+$\Sigma$), the largest $\hat{R}$, which compares the spread between and within chains, is
+`{python} f"{diag.rhat.max():.3f}"`, and the smallest effective sample size is
+`{python} f"{round(diag.ess_bulk.min(), -2):,.0f}"` of `{python} f"{DRAWS:,}"`.
+
+## What a rate hike does
+
+```{python}
+#| label: fig-irf
+#| fig-cap: "Responses to a surprise one-percentage-point rise in the federal funds rate. Lines are posterior medians; bands are 68 and 90 percent credible intervals."
+panels = [("ip", "industrial production (%)"), ("unrate", "unemployment rate (points)"),
+          ("cpi", "consumer prices (%)"), ("pcom", "commodity prices (%)"),
+          ("ffr", "federal funds rate (points)")]
+fig, axes = plt.subplots(2, 3, figsize=(7.5, 4.8))
+for ax, (v, title) in zip(axes.flat, panels):
+    g = irf[irf.variable == v]
+    ax.fill_between(g.horizon, g.q05, g.q95, color=BLUE, alpha=0.15, lw=0)
+    ax.fill_between(g.horizon, g.q16, g.q84, color=BLUE, alpha=0.30, lw=0)
+    ax.plot(g.horizon, g["median"], color=BLUE, lw=2)
+    ax.axhline(0, color="black", lw=0.7)
+    ax.set_title(title, fontsize=9.5)
+    ax.set_xticks([0, 12, 24, 36, 48]); ax.set_xlim(0, 48)
+for ax in [axes[0, 2], axes[1, 0], axes[1, 1]]:
+    ax.set_xlabel("months after the shock")
+axes[1, 2].axis("off")
+axes[1, 2].legend([Line2D([], [], color=BLUE, lw=2),
+                   Patch(color=BLUE, alpha=0.45), Patch(color=BLUE, alpha=0.15)],
+                  ["posterior median", "68% credible interval", "90% credible interval"],
+                  loc="center", frameon=False)
+plt.tight_layout(); plt.show()
+```
+
+A typical policy surprise was about half a point; @fig-irf scales it to one. The funds rate
+peaks the next month, is back to about half a point above its baseline within six months,
+stays near that for the rest of the year, then fades. Output falls slowly, by
+`{python} f"{-at('ip', 12):.1f}"` percent after a year and
+`{python} f"{-at('ip', 24):.1f}"` percent after two, and unemployment rises by
+`{python} f"{at('unrate', 24):.2f}"` points. Commodity prices barely move.
+
+```{python}
+#| label: fig-timing
+#| fig-cap: "Posterior distribution of the month in which each response is largest, across all draws. Draws in which a response is still growing at 48 months, the last horizon computed, are counted at 48."
+fig, ax = plt.subplots(figsize=(6.5, 2.8))
+bins = np.arange(-0.5, 49.5, 1)
+ax.hist(timing.ip_trough, bins=bins, density=True, histtype="stepfilled", color=BLUE,
+        alpha=0.4, label="largest fall in output")
+ax.hist(timing.unrate_peak, bins=bins, density=True, histtype="step", color=ORANGE, lw=1.8,
+        label="largest rise in unemployment")
+ax.set_xticks([0, 12, 24, 36, 48]); ax.set_xlim(0, 48.5)
+ax.set_xlabel("months after the shock"); ax.set_ylabel("share of draws")
+ax.legend(frameon=False, fontsize=9)
+plt.tight_layout(); plt.show()
+```
+
+The lags are long and, in the posterior, variable: output bottoms out most likely in month
+`{python} f"{q(timing.ip_trough, 0.5)}"` (68 percent credible interval
+`{python} f"{q(timing.ip_trough, 0.16)}"` to `{python} f"{q(timing.ip_trough, 0.84)}"`),
+and unemployment peaks in the same window.
+
+Prices go the wrong way: the CPI is `{python} f"{at('cpi', 24):.2f}"` percent higher
+after two years, and `{python} f"{100 * num('prob_cpi_higher_24_recursive'):.0f}"` percent
+of draws put it above zero. This is the well-known price puzzle, and the likely cause is
+the identifying assumption: the Fed raises rates when its own forecasts, unseen by the VAR,
+show inflation coming, so the "shock" partly reflects expected inflation. The assumption drives the output result too. If the shock only has to raise the
+funds rate without raising consumer or commodity prices for six months (sign restrictions),
+the same posterior draws give output a
+`{python} f"{100 * num('prob_ip_lower_24_sign'):.0f}"` percent chance of being lower after
+two years. The data cannot tell the two shocks apart.
+
+## What the three figures show together
+
+@fig-mcmc shows the sampler converged, so the bands in @fig-irf describe the posterior, not
+simulation noise. @fig-irf and @fig-timing show that, under the timing assumption, a
+surprise tightening lowers output and raises unemployment slowly, most of all about two
+years later. The rise in prices warns that the assumption
+does not fully separate policy from the Fed's response to what it expects.
+
+Data: FRED, Federal Reserve Bank of St. Louis (INDPRO, UNRATE, CPIAUCSL, PPICRM, FEDFUNDS).
+Scripts are in `py/`; details in `README.md`.
